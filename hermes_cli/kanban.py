@@ -186,8 +186,11 @@ def kanban_command(args: argparse.Namespace) -> int:
                         f"Create it with `hermes kanban boards create {normed}`.")
         board_scope = kb.scoped_current_board(normed)
     elif action == "create":
-        board, expired = kb.current_board_selection()
-        if expired:
+        board, expired, changed_session = kb.current_board_selection()
+        if changed_session:
+            print(f"kanban: switch to board {expired!r} expired. A board switch is per terminal session; "
+                  f"this session uses default. Pass --board {expired} to select it explicitly.", file=sys.stderr)
+        elif expired:
             print(f"kanban: switch to board {expired!r} expired; using default.", file=sys.stderr)
         board_scope = kb.scoped_current_board(board)
 
@@ -416,6 +419,7 @@ def _warn_implicit_board(args: argparse.Namespace, conn) -> None:
 
 def _cmd_create(args: argparse.Namespace) -> int:
     from agent.delegation_context import is_dispatcher_owned_worker_context
+    from hermes_cli.kanban_coverage import NoDispatcherError
 
     try:
         ws_kind, ws_path = _parse_workspace_flag(args.workspace)
@@ -466,6 +470,10 @@ def _cmd_create(args: argparse.Namespace) -> int:
                 creator_task_id=(os.environ.get("HERMES_KANBAN_TASK")
                                  if is_dispatcher_owned_worker_context() else None),
             )
+        except NoDispatcherError as exc:
+            return _err(f"kanban: board {exc.board!r} has no running dispatcher. "
+                        "Use `hermes kanban --board <live board> create ...` or pass "
+                        "`--allow-undispatched` to deliberately park this card.", 2)
         except ValueError as exc:
             return _err(f"kanban: {exc}", 2)
         task = kb.get_task(conn, task_id)

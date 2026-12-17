@@ -77,6 +77,30 @@ def test_refusal_is_atomic_and_expiry_applies_to_all_routes(route, capsys, monke
         _release_singleton_lock(handle)
 
 
+def test_tool_refusal_suggests_the_board_argument_not_cli_flags():
+    from tools.kanban_tools import _handle_create
+    error = json.loads(_handle_create({"title": "task", "assignee": "default"}))["error"]
+    assert "other" in error and "no running dispatcher" in error
+    assert "`board`" in error and "--" not in error
+    assert not cards("other")
+
+
+@pytest.mark.skipif(not hasattr(os, "getsid"), reason="POSIX terminal sessions")
+def test_new_terminal_explains_discarded_switch_on_stderr(monkeypatch, capsys):
+    from hermes_cli import kanban_db as kb
+    monkeypatch.delenv("HERMES_SESSION_ID")
+    original = os.getsid(0)
+    kb.set_current_board("other")
+    monkeypatch.setattr(os, "getsid", lambda pid: original + 1)
+    assert command("create", "new terminal", "--allow-undispatched", "--json") == 0
+    stdout, stderr = capsys.readouterr()
+    assert json.loads(stdout)["id"] in cards("default")
+    assert "board switch is per terminal session; this session uses default" in stderr
+    assert "Pass --board other" in stderr
+    assert command("--board", "other", "create", "explicit", "--allow-undispatched") == 0
+    assert "terminal session" not in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("expire", ["session", "age"])
 def test_show_list_and_create_agree_after_expiry(expire, monkeypatch, capsys):
     from hermes_cli import kanban_db as kb
@@ -147,7 +171,7 @@ def test_review_model_is_profile_local_and_does_not_raise_fallback(monkeypatch):
 
 
 @pytest.mark.parametrize("entry", ["oneshot", "cli"])
-def test_missing_review_skill_blocks_only_the_owning_run(entry, monkeypatch):
+def test_missing_review_skill_blocks_only_the_owning_run(entry, monkeypatch, capsys):
     from agent import skill_commands
     from hermes_cli import kanban_db as kb, kanban_db_connect as db, kanban_db_dispatch as dispatch, oneshot
     with db.connect_closing() as conn:
@@ -175,6 +199,16 @@ def test_missing_review_skill_blocks_only_the_owning_run(entry, monkeypatch):
         held = kb.get_task(conn, task.id)
         assert held.status == "blocked" and held.block_kind == "capability"
         assert "sdlc-review" in held.block_reason and "reviewer" in held.block_reason
+        capsys.readouterr()
+        assert command("diagnostics") == 0
+        human = capsys.readouterr().out
+        assert "sdlc-review" in human and "reviewer" in human
+        assert command("diagnostics", "--json") == 0
+        row, = json.loads(capsys.readouterr().out)
+        assert row["task_id"] == task.id
+        assert any(d["kind"] == "missing_skill" and d["detail"] == held.block_reason for d in row["diagnostics"])
         assert not dispatch.dispatch_once(conn, spawn_fn=lambda *_: pytest.fail("respawned")).spawned
         assert kb.unblock_task(conn, task.id)
         assert kb.get_task(conn, task.id).status == "review"
+        assert command("diagnostics", "--json") == 0
+        assert "missing_skill" not in capsys.readouterr().out

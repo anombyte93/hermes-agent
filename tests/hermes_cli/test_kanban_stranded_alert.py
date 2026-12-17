@@ -108,6 +108,63 @@ def test_gateway_dispatch_loop_scans_once_per_interval_and_pause_withdraws_cover
     assert live == [True, False]
 
 
+def test_gateway_keeps_dispatching_and_refreshing_heartbeat_during_hung_scan(monkeypatch):
+    from gateway import kanban_watchers as watchers
+    from hermes_cli import kanban_coverage as coverage
+    gateway = watchers.GatewayKanbanWatchersMixin()
+    gateway._running = True
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    ticks = []
+
+    def hung_scan():
+        entered.set()
+        release.wait(5)  # fail safely even if the watcher waits for this call
+        finished.set()
+
+    def dispatch(_):
+        ticks.append((entered.is_set(), finished.is_set(), coverage.has_dispatcher("other")))
+        coverage.heartbeat(coverage.gateway_lock(), active=False)  # require the next tick to renew it
+        return []
+
+    async def next_tick(_):
+        gateway._running = len(ticks) < 2
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {"dispatch_in_gateway": True}})
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(watchers, "_kanban_dispatch_allowed", lambda: True)
+    monkeypatch.setattr(coverage, "scan_stranded", hung_scan)
+    monkeypatch.setattr(watchers._KanbanDispatcher, "tick_once", dispatch)
+    monkeypatch.setattr(gateway, "_sleep_between_ticks", next_tick)
+    try:
+        asyncio.run(gateway._kanban_dispatcher_watcher())
+        assert ticks == [(True, False, True)] * 2
+    finally:
+        release.set()
+        gateway._release_kanban_dispatcher_lock()
+        assert finished.wait(5)
+
+
+def test_recovery_rearms_only_observed_boards(monkeypatch):
+    from gateway.kanban_watchers_common import _acquire_singleton_lock, _release_singleton_lock
+    from hermes_cli import kanban_coverage as coverage
+    first, = seed("default")
+    second, = seed("other")
+    sent = []
+    monkeypatch.setattr(coverage, "_deliver", lambda rows: sent.append({r["task_id"] for r in rows}) or rows)
+    coverage.notify_stranded()
+    handle, state = _acquire_singleton_lock(coverage.board_lock("other"))
+    assert state == "held"
+    try:
+        monkeypatch.setenv("HERMES_KANBAN_BOARD", "other")
+        coverage.notify_stranded()
+    finally:
+        _release_singleton_lock(handle)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD")
+    coverage.notify_stranded()
+    coverage.notify_stranded()
+    assert sent == [{first, second}, {second}]
+
+
 def test_hung_holder_is_not_live_and_transient_contention_is_rechecked(monkeypatch):
     from gateway.kanban_watchers_common import _acquire_singleton_lock, _release_singleton_lock
     from hermes_cli import kanban_coverage as coverage

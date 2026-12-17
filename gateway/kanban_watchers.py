@@ -290,7 +290,7 @@ class GatewayKanbanWatchersMixin:
                     now = int(time.time())
                     if now >= next_scan:
                         next_scan = now + coverage.SCAN_INTERVAL
-                        await _to_thread_process_service(coverage.scan_stranded)
+                        await _to_thread_process_service(coverage.start_stranded_scan)
                     # Re-read the auto-decompose toggle live so disabling it
                     # takes effect on the next tick, not on restart.
                     _ad_enabled, _ad_per_tick = _resolve_auto_decompose_settings(_load_config)

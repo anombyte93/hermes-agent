@@ -415,8 +415,8 @@ def get_current_board() -> str:
     return current_board_selection()[0]
 
 
-def current_board_selection() -> tuple[str, str | None]:
-    """Resolve once, returning the discarded slug for commands that print a warning."""
+def current_board_selection() -> tuple[str, str | None, bool]:
+    """Return the selected slug, discarded slug and whether the session changed."""
     def _existing(candidate: str) -> Optional[str]:
         if not candidate:
             return None
@@ -432,19 +432,20 @@ def current_board_selection() -> tuple[str, str | None]:
     ):
         found = _existing(candidate)
         if found:
-            return found, None
+            return found, None, False
     path = current_board_path()
     board = None
     try:
         board = _existing(path.read_text(encoding="utf-8").strip())
-        if board and (board == DEFAULT_BOARD or (
-            0 <= time.time() - path.stat().st_mtime < 86400
-            and path.with_suffix(".session").read_text(encoding="utf-8") == _board_session_stamp(board)
-        )):
-            return board, None
+        if board == DEFAULT_BOARD:
+            return board, None, False
+        if board and 0 <= time.time() - path.stat().st_mtime < 86400:
+            if path.with_suffix(".session").read_text(encoding="utf-8") != _board_session_stamp(board):
+                return DEFAULT_BOARD, board, True
+            return board, None, False
     except (OSError, UnicodeError):
         pass
-    return DEFAULT_BOARD, board
+    return DEFAULT_BOARD, board, False
 
 
 def set_current_board(slug: str) -> Path:

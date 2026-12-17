@@ -3227,8 +3227,9 @@ def block_missing_worker_skills(missing: list[str]) -> bool:
     from agent.delegation_context import is_dispatcher_owned_worker_context
     if not is_dispatcher_owned_worker_context():
         return False
-    profile = os.environ.get("HERMES_PROFILE", "default")
-    reason = (f"Missing or disabled skill(s) on profile {profile}: {', '.join(missing)}. "
+    from hermes_cli.kanban_diagnostics import MISSING_SKILL_PREFIX
+    profile = os.environ.get("HERMES_PROFILE") or "default"
+    reason = (f"{MISSING_SKILL_PREFIX}{profile}: {', '.join(missing)}. "
               "Enable them on this profile or reassign the card before unblocking.")
     with _kbc.connect_closing() as conn:
         _kb.block_task(conn, task_id, kind="capability", reason=reason, expected_run_id=int(run))
@@ -3568,11 +3569,7 @@ def run_daemon(
         now = int(time.time())
         if board == _kb.DEFAULT_BOARD and now >= next_scan:
             next_scan = now + _coverage.SCAN_INTERVAL
-            # A slow network transport cannot stall the dispatch loop. The
-            # separate receipt lock prevents overlapping deliveries.
-            scan = threading.Thread(target=_coverage.scan_stranded, name="kanban-stranded", daemon=True)
-            scan.start()
-            scan.join(timeout=1)
+            _coverage.start_stranded_scan()
         try:
             # Re-resolved every tick (config load is mtime-cached) so operator
             # edits apply without a restart.

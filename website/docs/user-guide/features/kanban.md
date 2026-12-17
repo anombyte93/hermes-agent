@@ -514,7 +514,19 @@ Like `capped_alert`, this passes JSON on stdin without a shell. Forward
 `alerts` samples up to 100 with board, task ID, status and creation time.
 No titles or bodies are included. Exit zero within 30 seconds to acknowledge
 the digest. Failures retry next scan. Receipts live in `kanban/stranded-notices.db`,
-never on the cards.
+never on the cards. A successful scan that sees a card recover clears its
+receipt so a later incident can alert again. An unreadable or out-of-scope
+board is not evidence of recovery.
+
+For the loopback Discord relay, install `scripts/stranded_alert_discord.py`
+and set `command` to its absolute path. It uses the `stranded` entry in
+`~/.config/atlas-kanban/alert-channels.json` (or `--channels PATH`) for the
+whole digest, not per-board destinations. Exit zero requires a successful
+post and read-back. The capped-wait hook uses a different payload.
+
+A worker blocked by a missing or disabled skill appears immediately in
+`hermes kanban diagnostics` as `missing_skill`, with the skill and profile.
+Enable the skill on that profile or reassign the card before unblocking it.
 
 Without a command, `kanban.stranded_notify` maps boards to `hermes send`
 targets, for example `{research: 'telegram:1234'}`. `'*'` sets a shared owner.

@@ -90,11 +90,17 @@ def has_dispatcher(board: str) -> bool:
             and not kb.read_board_metadata(board).get("archived"))
 
 
+class NoDispatcherError(ValueError):
+    """Admission failed; only the CLI offers an explicit parking override."""
+    def __init__(self, board: str):
+        self.board = board
+        super().__init__(f"board {board!r} has no running dispatcher. "
+                         "Set the `board` argument to a board with a running dispatcher.")
+
+
 def require_dispatcher(board: str) -> None:
     if not has_dispatcher(board):
-        raise ValueError(f"board {board!r} has no running dispatcher. "
-                         "Use `hermes kanban --board <live board> create ...` or pass "
-                         "`--allow-undispatched` to deliberately park this card.")
+        raise NoDispatcherError(board)
 
 
 def stranded_on(conn, board: str, now: int, *, for_notice: bool = False) -> list[dict]:
@@ -115,6 +121,11 @@ def stranded_on(conn, board: str, now: int, *, for_notice: bool = False) -> list
 
 def stranded_cards(board: str | None = None, *, for_notice: bool = False) -> list[dict]:
     """No init, migrations, event writes, or subscription cursor changes."""
+    return _scan_boards(board, for_notice=for_notice)[0]
+
+
+def _scan_boards(board: str | None, *, for_notice: bool) -> tuple[list[dict], set[str]]:
+    """Return stranded cards and successfully observed boards, including healthy ones."""
     pinned = os.environ.get("HERMES_KANBAN_DB", "").strip()
     # A default service may pin its own queue via the environment, but its
     # notice scan still covers named boards. Never widen worker or DB pins.
@@ -126,6 +137,7 @@ def stranded_cards(board: str | None = None, *, for_notice: bool = False) -> lis
         boards = [b["slug"] for b in kb.list_boards(include_archived=False)]
     now = int(time.time())
     rows = []
+    observed = set()
     for slug in boards:
         path = kb.kanban_db_path(slug)
         if not path.is_file():
@@ -136,9 +148,10 @@ def stranded_cards(board: str | None = None, *, for_notice: bool = False) -> lis
                 if pinned:
                     slug = kb.board_slug_for_conn(conn, slug)
                 rows.extend(stranded_on(conn, slug, now, for_notice=for_notice))
+                observed.add(slug)
         except (OSError, sqlite3.Error) as exc:
             log.warning("Cannot check stranded cards on %s: %s", slug, exc)
-    return rows
+    return rows, observed
 
 
 def _owner_target(board: str, routes: dict) -> str | None:
@@ -229,7 +242,15 @@ def notify_stranded() -> None:
         with _receipts() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS sent (board TEXT, task_id TEXT, PRIMARY KEY(board,task_id))")
             seen = set(conn.execute("SELECT board, task_id FROM sent"))
-            pending = [r for r in stranded_cards(for_notice=True) if (r["board"], r["task_id"]) not in seen]
+            rows, observed = _scan_boards(None, for_notice=True)
+            # A receipt covers one continuous incident. A pin, missing store or
+            # read error is not evidence of recovery on an unobserved board.
+            current = {(r["board"], r["task_id"]) for r in rows}
+            recovered = [key for key in seen - current if key[0] in observed]
+            if recovered:
+                with conn:
+                    conn.executemany("DELETE FROM sent WHERE board=? AND task_id=?", recovered)
+            pending = [r for r in rows if (r["board"], r["task_id"]) not in seen]
             if not pending:
                 return
             delivered = _deliver(pending)
@@ -240,6 +261,14 @@ def notify_stranded() -> None:
                 _record(conn, delivered)
     finally:
         _release_singleton_lock(handle)
+
+
+def start_stranded_scan() -> None:
+    """Bound dispatch latency even if a transport hangs. The receipt lock fences sends."""
+    import threading
+    scan = threading.Thread(target=scan_stranded, name="kanban-stranded", daemon=True)
+    scan.start()
+    scan.join(timeout=1)
 
 
 def scan_stranded() -> None:

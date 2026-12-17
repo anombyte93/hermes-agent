@@ -549,6 +549,21 @@ def _rule_review_dependency_deadlock(task, events, runs, now, cfg) -> list[Diagn
     )]
 
 
+MISSING_SKILL_PREFIX = "Missing or disabled skill(s) on profile "
+
+
+def _rule_missing_skill(task, events, runs, now, cfg) -> list[Diagnostic]:
+    # The current block reason survives restart and is cleared on unblock.
+    reason = _task_field(task, "block_reason") or ""
+    if (_task_field(task, "status") != "blocked" or _task_field(task, "block_kind") != "capability"
+            or not reason.startswith(MISSING_SKILL_PREFIX)):
+        return []
+    return [Diagnostic(
+        kind="missing_skill", severity="error", title=reason, detail=reason,
+        first_seen_at=_latest_event_ts(events, {"blocked"}) or now, last_seen_at=now,
+    )]
+
+
 def _rule_stuck_in_blocked(task, events, runs, now, cfg) -> list[Diagnostic]:
     """Blocked for >= cfg["blocked_stale_hours"] (default 24) with no comment
     or unblock since the last ``blocked`` event."""
@@ -702,6 +717,7 @@ _RULES: list[RuleFn] = [
     _rule_repeated_failures,
     _rule_repeated_crashes,
     _rule_review_dependency_deadlock,
+    _rule_missing_skill,
     _rule_stuck_in_blocked,
     _rule_block_unblock_cycling,
     _rule_stranded_in_ready,
