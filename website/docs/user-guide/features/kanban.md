@@ -478,8 +478,31 @@ Board resolution order (highest precedence first):
 2. `HERMES_KANBAN_BOARD` env var (set by the dispatcher when spawning a
    worker, so workers can't see other boards).
 3. `~/.hermes/kanban/current` — the slug persisted by `hermes kanban
-   boards switch`.
+   boards switch`. For `create`, a switch lasts at most 24 hours and only in
+   the setting session (Hermes session ID, otherwise OS session). An expired
+   switch or a legacy pointer without session information falls back to
+   `default` with a notice. Explicit board and DB pins are not expired.
 4. `default`.
+
+`boards switch` warns if the board has no running dispatcher. `create` checks
+that board's dispatcher lock before inserting, even for `default` and `--json`.
+Use `hermes kanban --board <live-board> create ...` or explicitly park work
+with `hermes kanban create ... --allow-undispatched`. When `--board` is omitted,
+`create` names any non-default destination on stderr.
+
+`hermes kanban diagnostics` flags ready/todo cards created more than ten
+minutes ago without a dispatcher, including deliberately parked cards.
+`diagnostics --stranded [--json]` lists those IDs across active boards without
+initialising stores or sending anything. Board and worker DB pins restrict the report.
+
+The default standalone dispatcher checks on startup and every 15 minutes.
+Set `kanban.stranded_notify` in its config to a map from board slug to the
+owner's normal `hermes send` target, for example `{research: 'telegram:1234'}`.
+`'*'` sets a shared owner for otherwise unmapped boards. Without a mapping it
+uses a single enabled home channel; if there isn't exactly one, it logs a
+warning instead of guessing. Successful deliveries are remembered per board
+and card in `kanban/stranded-notices.db`; failed sends retry on the next scan.
+No card is moved or edited. The embedded gateway covers all active boards.
 
 Slugs are validated: lowercase alphanumerics + hyphens + underscores, 1-64
 chars, must start with alphanumeric. Uppercase input is auto-downcased.

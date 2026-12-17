@@ -98,7 +98,7 @@ def test_cli_create_refuses_unknown_assignee_when_enforcing(enforcing, tmp_path,
     from hermes_cli import kanban as kc
     from hermes_cli import kanban_db_connect as kbc
     _cli_board(enforcing, tmp_path, monkeypatch)
-    out = kc.run_slash("create 'stranded card' --assignee developer")
+    out = kc.run_slash("create --allow-undispatched 'stranded card' --assignee developer")
     assert "developer" in out and "alpha" in out
     with kbc.connect() as c:
         assert not [t for t in kb.list_tasks(c) if t.title == "stranded card"]
@@ -108,7 +108,7 @@ def test_cli_create_warns_but_creates_when_not_enforcing(home, tmp_path, monkeyp
     from hermes_cli import kanban as kc
     from hermes_cli import kanban_db_connect as kbc
     _cli_board(home, tmp_path, monkeypatch)
-    out = kc.run_slash("create 'warned card' --assignee developer")
+    out = kc.run_slash("create --allow-undispatched 'warned card' --assignee developer")
     assert "not a Hermes profile" in out
     with kbc.connect() as c:
         assert [t for t in kb.list_tasks(c) if t.title == "warned card"]

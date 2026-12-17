@@ -117,7 +117,11 @@ def _cmd_boards_switch(args: argparse.Namespace) -> int:
             f"kanban boards switch: board {normed!r} does not exist. "
             f"Create it with `hermes kanban boards create {normed}`."
         )
+    import sys
+    from hermes_cli.kanban_coverage import has_dispatcher
     kb.set_current_board(normed)
+    if not has_dispatcher(normed):
+        print(f"Warning: board {normed!r} has no running dispatcher.", file=sys.stderr)
     print(f"Active board is now {normed!r}.")
     return 0
 

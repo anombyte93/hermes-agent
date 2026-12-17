@@ -272,6 +272,8 @@ _SPECS = [
         _arg("--provider", dest="provider_override",
              help="Provider the --model belongs to (passed as --provider <name> to "
                   "the worker). Requires --model."),
+        _arg("--allow-undispatched", action="store_true",
+             help="Deliberately park this card on a board without a running dispatcher"),
         _arg("--no-fallback", action="store_true", dest="no_fallback",
              help="Never switch to fallback_providers: a provider error or 429 blocks the card."),
         _arg("--completion-contract", metavar="CONTRACT",
@@ -342,6 +344,8 @@ _SPECS = [
         _RECLAIM_REASON,
     ], help="Reassign a task to a different profile, optionally reclaiming first"),
     _cmd("diagnostics", [
+        _arg("--stranded", action="store_true",
+             help="Read-only list of ready/todo cards older than 10 minutes without a dispatcher (all active boards unless pinned)"),
         _arg("--severity", choices=["warning", "error", "critical"],
              help="Only show diagnostics at or above this severity"),
         _arg("--task", help="Only show diagnostics for one task id"),

@@ -3208,8 +3208,17 @@ def _retag_legacy_worker_sessions(workspaces_root_path: str) -> None:
 
 def _worker_argv(task: Task, profile_arg: str, hermes_home: Optional[str]) -> list[str]:
     """Build the ``hermes -p <profile> --cli ... chat -q ...`` worker command."""
+    launcher = _resolve_hermes_argv()
+    if task.no_fallback and not os.environ.get("HERMES_BIN", "").strip():
+        # A card's cwd can itself be a checkout of an older Hermes. Neither
+        # python -m (cwd first) nor a PATH shim guarantees *our* chat parser.
+        # Use the dispatcher release's own entry point, preserving -p and the
+        # actual --no-fallback flag. Honour explicit operator launchers.
+        root = Path(__file__).resolve().parent.parent
+        script = root / "hermes"
+        launcher = [sys.executable, str(script if script.is_file() else root / "hermes_cli" / "main.py")]
     cmd = [
-        *_resolve_hermes_argv(),
+        *launcher,
         "-p", profile_arg,
         # A worker must NEVER boot the interactive TUI: its no-TTY bail-out
         # exits 0 without doing the task → "protocol violation" every attempt.
@@ -3466,6 +3475,30 @@ def _run_capped_alert(conn: sqlite3.Connection, after_minutes: int, command: lis
         _kb._log.warning("kanban capped_alert: tick check failed", exc_info=True)
 
 
+@contextlib.contextmanager
+def _daemon_scope():
+    """Pin the board even if another shell switches during this daemon's life.
+
+    A service may already own the lock via flock --no-fork. Never unlock the
+    inherited descriptor; bare `daemon --force` owns its own handle here.
+    """
+    from gateway.kanban_watchers_common import _acquire_singleton_lock, _release_singleton_lock
+    from hermes_cli.kanban_coverage import board_lock
+    board = _kb.get_current_board()
+    if os.environ.get("HERMES_KANBAN_DB", "").strip():
+        with _kbc.connect_closing() as conn:
+            board = _kb.board_slug_for_conn(conn)
+    with _kb.scoped_current_board(board):
+        handle, state = _acquire_singleton_lock(board_lock(board))
+        if state == "unavailable":
+            _kb._log.warning("Cannot advertise dispatcher for %s", board)
+        try:
+            yield
+        finally:
+            _release_singleton_lock(handle)
+
+
+@_daemon_scope()
 def run_daemon(
     *,
     interval: float = 60.0,
@@ -3501,7 +3534,16 @@ def run_daemon(
                 with contextlib.suppress(ValueError, OSError):
                     signal.signal(sig, _handle)
 
+    from hermes_cli import kanban_coverage as _coverage
+    next_scan = 0
     while not stop_event.is_set():
+        now = int(time.time())
+        if _kb.get_current_board() == _kb.DEFAULT_BOARD and now >= next_scan:
+            next_scan = now + _coverage.SCAN_INTERVAL
+            try:
+                _coverage.notify_stranded()
+            except Exception:
+                _kb._log.exception("Stranded-card scan failed")
         try:
             # Re-resolved every tick (config load is mtime-cached) so operator
             # edits apply without a restart.

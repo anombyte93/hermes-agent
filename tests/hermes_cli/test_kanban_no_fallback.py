@@ -78,10 +78,10 @@ def test_legacy_row_without_column_reads_as_fallback_allowed(kanban_home, tmp_pa
 
 def test_kanban_create_cli_flag_round_trips(kanban_home):
     out = kc.run_slash(
-        "create 'restricted review' --assignee coder --model kimi-k3 "
+        "create --allow-undispatched 'restricted review' --assignee coder --model kimi-k3 "
         "--provider kimi-coding --no-fallback --json")
     tid = json.loads(out)["id"]
-    plain = json.loads(kc.run_slash("create 'ordinary' --assignee coder --json"))["id"]
+    plain = json.loads(kc.run_slash("create --allow-undispatched 'ordinary' --assignee coder --json"))["id"]
     with kbc.connect_closing() as conn:
         assert kb.get_task(conn, tid).no_fallback is True
         assert kb.get_task(conn, plain).no_fallback is False
@@ -97,9 +97,10 @@ def _worker_chat_args(argv):
     """Parse a worker argv the way ``hermes`` would (profile flag is pre-argparse)."""
     from hermes_cli._parser import build_top_level_parser
 
-    assert argv[:3] == ["hermes", "-p", "coder"], argv
+    profile = argv.index("-p")
+    assert argv[profile + 1] == "coder"
     parser = build_top_level_parser()[0]
-    return parser.parse_args(argv[3:])
+    return parser.parse_args(argv[profile + 2:])
 
 
 def test_worker_argv_carries_no_fallback_into_chat(kanban_home, monkeypatch):

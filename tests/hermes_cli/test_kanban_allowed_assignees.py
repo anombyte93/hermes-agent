@@ -156,11 +156,11 @@ def test_cli_create_refuses_a_disallowed_assignee(mail_board, capsys):
     sub = parser.add_subparsers(dest="command")
     kc.build_parser(sub)
     refused = kc.kanban_command(parser.parse_args(
-        ["kanban", "--board", mail_board, "create", "escalate", "--assignee", "coder"]))
+        ["kanban", "--board", mail_board, "create", "--allow-undispatched", "escalate", "--assignee", "coder"]))
     assert refused != 0
     assert "not allowed on board 'mail'" in capsys.readouterr().err
     ok = kc.kanban_command(parser.parse_args(
-        ["kanban", "--board", mail_board, "create", "draft", "--assignee", "mail-drafter"]))
+        ["kanban", "--board", mail_board, "create", "--allow-undispatched", "draft", "--assignee", "mail-drafter"]))
     assert ok == 0
     c = kbc.connect(board=mail_board)
     try:

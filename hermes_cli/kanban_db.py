@@ -447,8 +447,38 @@ def set_current_board(slug: str) -> Path:
     normed = _require_slug(slug)
     path = current_board_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(normed + "\n", encoding="utf-8")
+    from utils import atomic_write_text
+    # Keep current a one-line slug for older consumers. Unpaired or legacy
+    # pointers cannot prove session ownership and are not trusted for create.
+    atomic_write_text(path, normed + "\n")
+    atomic_write_text(path.with_suffix(".session"), _board_session_stamp(normed))
     return path
+
+
+def _board_session_stamp(board: str) -> str:
+    import hashlib
+    from gateway.session_context import get_session_env
+    session = get_session_env("HERMES_SESSION_ID")
+    if not session:
+        session = f"sid:{os.getsid(0)}" if hasattr(os, "getsid") else f"ppid:{os.getppid()}"
+    return hashlib.sha256(f"{board}:{session}".encode()).hexdigest()
+
+
+def create_board_selection() -> tuple[str, str | None]:
+    """Resolve once, before init, returning the discarded slug on expiry."""
+    board = get_current_board()
+    if board == DEFAULT_BOARD or _CURRENT_BOARD_OVERRIDE.get() or os.environ.get("HERMES_KANBAN_DB", "").strip():
+        return board, None
+    if os.environ.get("HERMES_KANBAN_BOARD", "").strip().lower() == board:
+        return board, None
+    path = current_board_path()
+    try:
+        if (0 <= time.time() - path.stat().st_mtime < 86400
+                and path.with_suffix(".session").read_text(encoding="utf-8") == _board_session_stamp(board)):
+            return board, None
+    except (OSError, UnicodeError):
+        pass
+    return DEFAULT_BOARD, board
 
 
 def clear_current_board() -> None:
@@ -456,6 +486,8 @@ def clear_current_board() -> None:
     _assert_not_delegated_child_mutation()
     with contextlib.suppress(FileNotFoundError):
         current_board_path().unlink()
+    with contextlib.suppress(FileNotFoundError):
+        current_board_path().with_suffix(".session").unlink()
 
 
 def board_dir(board: Optional[str] = None) -> Path:

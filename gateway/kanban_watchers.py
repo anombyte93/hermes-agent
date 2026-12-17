@@ -47,6 +47,8 @@ class GatewayKanbanWatchersMixin:
         """Clear notifier-visible ownership before releasing the OS lock."""
         handle = getattr(self, "_kanban_dispatcher_lock_handle", None)
         self._kanban_dispatcher_lock_handle = None
+        _release_singleton_lock(getattr(self, "_kanban_all_boards_handle", None))
+        self._kanban_all_boards_handle = None
         _release_singleton_lock(handle)
 
     async def _sleep_between_ticks(self, interval: float) -> None:
@@ -224,6 +226,10 @@ class GatewayKanbanWatchersMixin:
             return None
         if _lock_state == "held":
             self._kanban_dispatcher_lock_handle = _lock_handle  # hold for process lifetime
+            # Unlike the standalone default service using this same singleton,
+            # this loop serves every active board. Advertise that distinction.
+            from hermes_cli.kanban_coverage import gateway_lock
+            self._kanban_all_boards_handle, _ = _acquire_singleton_lock(gateway_lock())
             logger.info("kanban dispatcher: holding singleton dispatcher lock (%s)", _lock_path)
         else:
             logger.warning("kanban dispatcher: advisory lock unavailable at %s; proceeding "
