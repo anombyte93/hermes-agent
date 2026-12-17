@@ -411,8 +411,12 @@ def current_board_path() -> Path:
 
 def get_current_board() -> str:
     """Active slug: context override -> ``HERMES_KANBAN_BOARD`` -> ``<root>/kanban/current``
-    (only while that board exists) -> ``DEFAULT_BOARD``. A malformed/stale slug
-    falls through — the dispatcher must never crash on a hand-edited file."""
+    (only in its originating session for 24 hours) -> ``DEFAULT_BOARD``."""
+    return current_board_selection()[0]
+
+
+def current_board_selection() -> tuple[str, str | None]:
+    """Resolve once, returning the discarded slug for commands that print a warning."""
     def _existing(candidate: str) -> Optional[str]:
         if not candidate:
             return None
@@ -428,16 +432,19 @@ def get_current_board() -> str:
     ):
         found = _existing(candidate)
         if found:
-            return found
+            return found, None
+    path = current_board_path()
+    board = None
     try:
-        f = current_board_path()
-        if f.exists():
-            found = _existing(f.read_text(encoding="utf-8").strip())
-            if found:
-                return found
-    except OSError:
+        board = _existing(path.read_text(encoding="utf-8").strip())
+        if board and (board == DEFAULT_BOARD or (
+            0 <= time.time() - path.stat().st_mtime < 86400
+            and path.with_suffix(".session").read_text(encoding="utf-8") == _board_session_stamp(board)
+        )):
+            return board, None
+    except (OSError, UnicodeError):
         pass
-    return DEFAULT_BOARD
+    return DEFAULT_BOARD, board
 
 
 def set_current_board(slug: str) -> Path:
@@ -449,7 +456,7 @@ def set_current_board(slug: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     from utils import atomic_write_text
     # Keep current a one-line slug for older consumers. Unpaired or legacy
-    # pointers cannot prove session ownership and are not trusted for create.
+    # pointers cannot prove session ownership and are never trusted.
     atomic_write_text(path, normed + "\n")
     atomic_write_text(path.with_suffix(".session"), _board_session_stamp(normed))
     return path
@@ -462,23 +469,6 @@ def _board_session_stamp(board: str) -> str:
     if not session:
         session = f"sid:{os.getsid(0)}" if hasattr(os, "getsid") else f"ppid:{os.getppid()}"
     return hashlib.sha256(f"{board}:{session}".encode()).hexdigest()
-
-
-def create_board_selection() -> tuple[str, str | None]:
-    """Resolve once, before init, returning the discarded slug on expiry."""
-    board = get_current_board()
-    if board == DEFAULT_BOARD or _CURRENT_BOARD_OVERRIDE.get() or os.environ.get("HERMES_KANBAN_DB", "").strip():
-        return board, None
-    if os.environ.get("HERMES_KANBAN_BOARD", "").strip().lower() == board:
-        return board, None
-    path = current_board_path()
-    try:
-        if (0 <= time.time() - path.stat().st_mtime < 86400
-                and path.with_suffix(".session").read_text(encoding="utf-8") == _board_session_stamp(board)):
-            return board, None
-    except (OSError, UnicodeError):
-        pass
-    return DEFAULT_BOARD, board
 
 
 def clear_current_board() -> None:
@@ -1713,8 +1703,12 @@ def create_task(
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
     completion_contract: Optional[str] = None, execution_kind: str = "worker",
+    allow_undispatched: Optional[bool] = None,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
+
+    Interactive entry points pass False (guard) or an explicit True (park).
+    None is the low-level store operation for offline graph construction.
 
     Status: ``ready`` unless a parent is not ``done`` (``todo``); ``triage=True``
     forces ``triage``; ``initial_status="blocked"`` parks it for human ops.
@@ -1809,7 +1803,11 @@ def create_task(
 
     # After the idempotency lookup: a retry of an existing card returns it rather than
     # being refused by a guard that was switched on after the card was made.
-    if execution_kind == "worker" and assignee and initial_status == "running" and not triage:
+    dispatchable = execution_kind == "worker" and initial_status == "running" and not triage
+    if dispatchable and allow_undispatched is False:
+        from hermes_cli.kanban_coverage import require_dispatcher
+        require_dispatcher(board_slug_for_conn(conn, board))
+    if dispatchable and assignee:
         _require_dispatchable_assignee(assignee)
         # Board-level allowlist (board.json ``allowed_assignees``). Same exemption as
         # above: a human-parked card can never be spawned without passing dispatch,
@@ -1889,6 +1887,7 @@ def create_task(
                         "no_fallback": bool(no_fallback) or None,
                         "max_turns": _opt_int(max_turns),
                         "execution_kind": execution_kind,
+                        **({"allow_undispatched": True} if allow_undispatched else {}),
                     },
                 )
                 if task_status == "blocked":

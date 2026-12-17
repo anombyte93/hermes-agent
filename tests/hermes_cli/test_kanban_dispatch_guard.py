@@ -38,6 +38,8 @@ def live(board):
     suffix = "" if board == "default" else f"-{board}"
     handle, state = _acquire_singleton_lock(kb.kanban_home() / "kanban" / f".dispatcher{suffix}.lock")
     assert state == "held"
+    now = time.time()  # match the simulated clock in the strict-age tests
+    os.utime(handle.name, (now, now))
     try:
         yield
     finally:
@@ -139,14 +141,16 @@ def test_auto_notify_once_on_default_ticks_without_touching_cards(monkeypatch):
     clock = [1800000000]
     monkeypatch.setattr(time, "time", lambda: clock[0])
     monkeypatch.setattr(dispatch.signal, "signal", lambda *a: None)
-    monkeypatch.setattr(dispatch, "_kanban_config_readonly", lambda: {"stranded_notify": {"other": "telegram:42"}})
+    monkeypatch.setattr("hermes_cli.kanban_db_dispatch._kanban_config_readonly", lambda: {"stranded_notify": {"other": "telegram:42"}})
     sent = []
 
     def record(args):
-        sent.append((args["target"], args["message"]))
+        sent.append((args["target"], args["message"], threading.get_ident()))
         return json.dumps({"success": True})
 
     monkeypatch.setattr(send_message_tool, "send_message_tool", record)
+    from hermes_cli import kanban_coverage
+    kanban_coverage.baseline_stranded()  # simulate installation before the incident
     ready, todo, young, blocked = seed()
     with db.connect_closing(board="other") as conn:
         before = list(conn.iterdump())
@@ -165,8 +169,9 @@ def test_auto_notify_once_on_default_ticks_without_touching_cards(monkeypatch):
         stop.clear()
         dispatch.run_daemon(interval=0, stop_event=stop, on_tick=lambda _: stop.set())
     assert len(sent) == 2
-    assert all(target == "telegram:42" and "other" in msg and "dispatcher" in msg for target, msg in sent)
-    text = "\n".join(msg for _, msg in sent)
+    assert all(target == "telegram:42" and "other" in msg and "dispatcher" in msg for target, msg, _ in sent)
+    assert all(tid != threading.get_ident() for _, _, tid in sent)
+    text = "\n".join(msg for _, msg, _ in sent)
     assert all(text.count(tid) == 1 for tid in (ready, todo, young))
     assert young in sent[1][1] and blocked not in text and "private title" not in text
     with db.connect_closing(board="other") as conn:
@@ -201,7 +206,8 @@ def test_real_standalone_daemon_advertises_only_while_running(monkeypatch):
     assert command("--board", "other", "create", "uncovered") != 0
 
 
-def test_worker_uses_dispatcher_parser_not_workspace_copy(home, monkeypatch):
+@pytest.mark.parametrize("no_fallback", [True, False])
+def test_worker_uses_dispatcher_parser_not_workspace_copy(home, monkeypatch, no_fallback):
     # A worker can be assigned a worktree of Hermes *older* than its dispatcher.
     old = home / "work" / "hermes_cli"
     old.mkdir(parents=True)
@@ -209,10 +215,10 @@ def test_worker_uses_dispatcher_parser_not_workspace_copy(home, monkeypatch):
     (old / "main.py").write_text("import sys\nsys.exit('hermes: error: unrecognized arguments: --no-fallback')\n")
     monkeypatch.setenv("PATH", str(home))  # shim-less service, not the developer's hermes
     with db.connect_closing() as conn:
-        task = kb.get_task(conn, kb.create_task(conn, title="worker", assignee="default", no_fallback=True))
+        task = kb.get_task(conn, kb.create_task(conn, title="worker", assignee="default", no_fallback=no_fallback))
     assert task is not None
     argv = dispatch._worker_argv(task, "default", str(home))
-    assert "--no-fallback" in argv
+    assert ("--no-fallback" in argv) == no_fallback
     # Unknown sentinel forces real argparse to stop before the agent can start.
     result = subprocess.run([*argv, "--parse-probe-only"], cwd=old.parent, timeout=30, text=True,
                             capture_output=True, env={"HOME": str(home), "HERMES_HOME": str(home),

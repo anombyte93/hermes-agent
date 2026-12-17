@@ -10,6 +10,7 @@ def test_worker_create_keeps_durable_origin(tmp_path, monkeypatch, linked, expli
     from tools import kanban_tools as kt, async_delegation
     from gateway.session_context import set_session_vars, clear_session_vars
 
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     kb.init_db()
@@ -45,6 +46,7 @@ def test_tool_subscription_captures_conversation_anchors(tmp_path, monkeypatch):
     from tools import kanban_tools as kt
     from gateway.session_context import set_session_vars, clear_session_vars
 
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     kb.init_db()

@@ -186,7 +186,7 @@ def kanban_command(args: argparse.Namespace) -> int:
                         f"Create it with `hermes kanban boards create {normed}`.")
         board_scope = kb.scoped_current_board(normed)
     elif action == "create":
-        board, expired = kb.create_board_selection()
+        board, expired = kb.current_board_selection()
         if expired:
             print(f"kanban: switch to board {expired!r} expired; using default.", file=sys.stderr)
         board_scope = kb.scoped_current_board(board)
@@ -406,18 +406,12 @@ def _cmd_assignees(args: argparse.Namespace) -> int:
     return 0
 
 
-def _check_create_board(args: argparse.Namespace, conn) -> int:
-    from hermes_cli.kanban_coverage import has_dispatcher
+def _warn_implicit_board(args: argparse.Namespace, conn) -> None:
     board = kb.board_slug_for_conn(conn)
     if not getattr(args, "board", None) and board != kb.DEFAULT_BOARD:
         source = "environment" if (os.environ.get("HERMES_KANBAN_BOARD", "").strip()
                                    or os.environ.get("HERMES_KANBAN_DB", "").strip()) else "kanban/current"
         print(f"kanban: no --board given; using board {board!r} ({source}).", file=sys.stderr)
-    if not getattr(args, "allow_undispatched", False) and not has_dispatcher(board):
-        return _err(f"kanban create: board {board!r} has no running dispatcher. "
-                    "Use `hermes kanban --board <live board> create ...` or pass "
-                    "`--allow-undispatched` to deliberately park this card.", 2)
-    return 0
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
@@ -448,11 +442,11 @@ def _cmd_create(args: argparse.Namespace) -> int:
         getattr(args, "block_reason", None) or "").strip():
         return _err("kanban create: --block-reason is required when --initial-status=blocked", 2)
     with kbc.connect_closing() as conn:
-        if refusal := _check_create_board(args, conn):
-            return refusal
+        _warn_implicit_board(args, conn)
         try:
             task_id = kb.create_task(
                 conn, title=args.title, body=args.body, assignee=args.assignee,
+                allow_undispatched=bool(getattr(args, "allow_undispatched", False)),
                 execution_kind=getattr(args, "execution_kind", "worker"),
                 created_by=args.created_by or _profile_author(),
                 workspace_kind=ws_kind, workspace_path=ws_path, branch_name=branch_name,

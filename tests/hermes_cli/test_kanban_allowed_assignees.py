@@ -170,6 +170,7 @@ def test_cli_create_refuses_a_disallowed_assignee(mail_board, capsys):
 
 
 def test_kanban_create_tool_refuses_a_disallowed_assignee(conn, monkeypatch, mail_board):
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     own = kb.create_task(conn, title="draft", assignee="mail-drafter")
     kb.claim_task(conn, own)
     monkeypatch.setenv("HERMES_KANBAN_TASK", own)
@@ -182,7 +183,8 @@ def test_kanban_create_tool_refuses_a_disallowed_assignee(conn, monkeypatch, mai
     assert _count(conn) == 1
 
 
-def test_swarm_with_a_disallowed_worker_is_refused_whole(conn):
+def test_swarm_with_a_disallowed_worker_is_refused_whole(conn, monkeypatch):
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     from hermes_cli.kanban_swarm import SwarmWorkerSpec, create_swarm
 
     with pytest.raises(ValueError, match="coder"):

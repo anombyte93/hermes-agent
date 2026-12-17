@@ -540,6 +540,8 @@ def notify_model_fallbacks(conn: sqlite3.Connection) -> list[str]:
     commented: list[str] = []
     for row in rows:
         run_id = int(row["run_id"])
+        if _kb._retry_status_for_run(conn, row["task_id"], run_id) == "review":
+            continue  # A reviewer using its own profile is not a build fallback.
         already = conn.execute(
             "SELECT 1 FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'model_fallback' LIMIT 1",
             (row["task_id"], run_id),
@@ -2034,6 +2036,14 @@ def parse_capped_alert(raw: Any) -> Optional[tuple[int, list[str]]]:
     if not isinstance(raw, Mapping):
         return None
     after = _strict_int(raw.get("after_minutes"), minimum=0)
+    command = parse_alert_command(raw)
+    return (after, command) if after is not None and command else None
+
+
+def parse_alert_command(raw: Any) -> Optional[list[str]]:
+    """Trusted operator argv for capped and stranded alerts. Never use a shell."""
+    if not isinstance(raw, Mapping):
+        return None
     command = raw.get("command")
     if isinstance(command, str):
         import shlex
@@ -2041,11 +2051,11 @@ def parse_capped_alert(raw: Any) -> Optional[tuple[int, list[str]]]:
             command = shlex.split(command)
         except ValueError:
             return None
-    if after is None or not isinstance(command, (list, tuple)) or not command:
+    if not isinstance(command, (list, tuple)) or not command:
         return None
     if not all(isinstance(part, str) and part for part in command):
         return None
-    return after, list(command)
+    return list(command)
 
 
 def _kanban_config_readonly() -> Optional[dict]:
@@ -2626,6 +2636,9 @@ def _dispatch_lane_task(
         _kbw.set_branch_name(conn, claimed.id, resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}")
     _kbw._maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
     if lane == "review":
+        # Overrides belong to the build. Leave the stored pins intact for a
+        # changes-requested return, but never pass them to a review worker.
+        claimed.model_override = claimed.provider_override = None
         # Force-load sdlc-review; the kanban lifecycle is already in every
         # worker's system prompt via KANBAN_GUIDANCE.
         claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
@@ -3085,15 +3098,11 @@ def _hermes_path_argv(path: str) -> list[str]:
 
 
 def _resolve_hermes_argv() -> list[str]:
-    """Resolve the ``hermes`` invocation as argv for ``Popen``: ``$HERMES_BIN``
-    (path-like -> absolute; bare names keep PATH semantics, never a
-    same-directory file), then ``which("hermes")`` (Windows: safe PATH search,
-    batch shims fall back to the module form), then ``sys.executable -m
-    hermes_cli.main`` for shim-less environments (cron, systemd ``User=``,
-    launchd). Mirrors ``gateway.run._resolve_hermes_bin``; local because
-    ``hermes_cli`` sits below ``gateway`` in the dependency order.
+    """Honour an explicit operator launcher; otherwise run this release's parser.
+
+    A worker's cwd can itself be an older checkout. Neither ``python -m``
+    (cwd first) nor a PATH shim guarantees our chat flags, e.g. --no-fallback.
     """
-    import shutil
 
     env_bin = os.environ.get("HERMES_BIN", "").strip()
     if env_bin:
@@ -3104,10 +3113,9 @@ def _resolve_hermes_argv() -> list[str]:
             return _hermes_path_argv(resolved_env_bin)
         return _module_hermes_argv()
 
-    hermes_bin = _safe_which_no_cwd("hermes") if _kb._IS_WINDOWS else shutil.which("hermes")
-    if hermes_bin:
-        return _hermes_path_argv(hermes_bin)
-    return _module_hermes_argv()
+    root = Path(__file__).resolve().parent.parent
+    script = root / "hermes"
+    return [sys.executable, str(script if script.is_file() else root / "hermes_cli" / "main.py")]
 
 
 def _worker_terminal_timeout_env(
@@ -3206,19 +3214,31 @@ def _retag_legacy_worker_sessions(workspaces_root_path: str) -> None:
         _kb._log.debug("kanban worker: legacy session retag skipped (%s)", exc)
 
 
+def block_missing_worker_skills(missing: list[str]) -> bool:
+    """Fail the owning attempt once, on the worker's actual profile skill lookup.
+
+    The dispatcher's skill catalogue isn't the worker's. Fence the write with
+    the same run id as kanban_block, including for a reassigned review run.
+    """
+    task_id = os.environ.get("HERMES_KANBAN_TASK")
+    run = os.environ.get("HERMES_KANBAN_RUN_ID", "")
+    if not task_id or not run.isdecimal() or not os.environ.get("HERMES_KANBAN_DB"):
+        return False
+    from agent.delegation_context import is_dispatcher_owned_worker_context
+    if not is_dispatcher_owned_worker_context():
+        return False
+    profile = os.environ.get("HERMES_PROFILE", "default")
+    reason = (f"Missing or disabled skill(s) on profile {profile}: {', '.join(missing)}. "
+              "Enable them on this profile or reassign the card before unblocking.")
+    with _kbc.connect_closing() as conn:
+        _kb.block_task(conn, task_id, kind="capability", reason=reason, expected_run_id=int(run))
+    return True
+
+
 def _worker_argv(task: Task, profile_arg: str, hermes_home: Optional[str]) -> list[str]:
     """Build the ``hermes -p <profile> --cli ... chat -q ...`` worker command."""
-    launcher = _resolve_hermes_argv()
-    if task.no_fallback and not os.environ.get("HERMES_BIN", "").strip():
-        # A card's cwd can itself be a checkout of an older Hermes. Neither
-        # python -m (cwd first) nor a PATH shim guarantees *our* chat parser.
-        # Use the dispatcher release's own entry point, preserving -p and the
-        # actual --no-fallback flag. Honour explicit operator launchers.
-        root = Path(__file__).resolve().parent.parent
-        script = root / "hermes"
-        launcher = [sys.executable, str(script if script.is_file() else root / "hermes_cli" / "main.py")]
     cmd = [
-        *launcher,
+        *_resolve_hermes_argv(),
         "-p", profile_arg,
         # A worker must NEVER boot the interactive TUI: its no-TTY bail-out
         # exits 0 without doing the task → "protocol violation" every attempt.
@@ -3535,15 +3555,24 @@ def run_daemon(
                     signal.signal(sig, _handle)
 
     from hermes_cli import kanban_coverage as _coverage
+    from gateway.kanban_watchers_common import _kanban_dispatch_allowed
+    board = _kb.get_current_board()
+    lock = _coverage.board_lock(board)
     next_scan = 0
     while not stop_event.is_set():
+        active = _kanban_dispatch_allowed()
+        _coverage.heartbeat(lock, active=active)
+        if not active:
+            stop_event.wait(timeout=interval)
+            continue
         now = int(time.time())
-        if _kb.get_current_board() == _kb.DEFAULT_BOARD and now >= next_scan:
+        if board == _kb.DEFAULT_BOARD and now >= next_scan:
             next_scan = now + _coverage.SCAN_INTERVAL
-            try:
-                _coverage.notify_stranded()
-            except Exception:
-                _kb._log.exception("Stranded-card scan failed")
+            # A slow network transport cannot stall the dispatch loop. The
+            # separate receipt lock prevents overlapping deliveries.
+            scan = threading.Thread(target=_coverage.scan_stranded, name="kanban-stranded", daemon=True)
+            scan.start()
+            scan.join(timeout=1)
         try:
             # Re-resolved every tick (config load is mtime-cached) so operator
             # edits apply without a restart.

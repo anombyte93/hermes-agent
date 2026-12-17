@@ -5,7 +5,7 @@ import time
 import pytest
 
 from gateway.kanban_watchers import GatewayKanbanWatchersMixin
-from hermes_cli import config, kanban_coverage as coverage, kanban_db as kb, kanban_db_connect as db
+from hermes_cli import kanban_coverage as coverage, kanban_db as kb, kanban_db_connect as db
 
 
 @pytest.fixture(autouse=True)
@@ -18,7 +18,7 @@ def home(tmp_path, monkeypatch):
 
 
 def test_gateway_covers_every_board_only_during_ownership(monkeypatch):
-    monkeypatch.setattr(config, "load_config", lambda: {"kanban": {"dispatch_in_gateway": True}})
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {"dispatch_in_gateway": True}})
     gateway = GatewayKanbanWatchersMixin()
     assert not coverage.has_dispatcher("reports")
     assert gateway._kanban_dispatcher_boot()
@@ -44,7 +44,7 @@ def test_failed_delivery_retries_then_stays_quiet(monkeypatch):
         return json.dumps({"success": len(sent) > 1})
 
     monkeypatch.setattr(send_message_tool, "send_message_tool", send)
-    monkeypatch.setattr(config, "load_config_readonly", lambda: {"kanban": {"stranded_notify": {"*": "telegram:42"}}})
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {"kanban": {"stranded_notify": {"*": "telegram:42"}}})
     coverage.notify_stranded()
     coverage.notify_stranded()
     coverage.notify_stranded()

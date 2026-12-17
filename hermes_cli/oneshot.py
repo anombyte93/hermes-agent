@@ -57,7 +57,8 @@ def _build_preloaded_skills_prompt(skills: object = None) -> str | None:
     skills_prompt, loaded_skills, missing_skills = build_preloaded_skills_prompt(parsed_skills)
     if missing_skills:
         missing_display = ", ".join(missing_skills)
-        if not loaded_skills:
+        from hermes_cli.kanban_db_dispatch import block_missing_worker_skills
+        if block_missing_worker_skills(missing_skills) or not loaded_skills:
             raise ValueError(f"Unknown skill(s): {missing_display}")
         logging.warning(
             "Unknown skill(s) requested, skipping: %s. Continuing with: %s. "

@@ -41,6 +41,7 @@ def test_parent_tenant_is_inherited_at_creation_boundary(tmp_path, monkeypatch):
     monkeypatch.delenv("HERMES_TENANT", raising=False)
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     from tools.kanban_tools import _handle_create
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     with kbc.connect_closing() as conn:
         unscoped = kb.create_task(conn, title="unscoped")
         parent = kb.create_task(conn, title="parent", tenant="business-a")

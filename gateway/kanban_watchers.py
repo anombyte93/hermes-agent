@@ -260,6 +260,8 @@ class GatewayKanbanWatchersMixin:
         # broken PATH, missing venv, or credential loss.
         bad_ticks = 0
         last_warn_at = 0
+        next_scan = 0
+        from hermes_cli import kanban_coverage as coverage
         dispatcher = _KanbanDispatcher(_kb, settings)
 
         logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)
@@ -277,9 +279,18 @@ class GatewayKanbanWatchersMixin:
             try:
                 # Emergency stop (`hermes pause`): no auto-decompose or
                 # dispatch while paused; running workers finish naturally.
-                if not _kanban_dispatch_allowed():
+                active = _kanban_dispatch_allowed()
+                if self._owns_kanban_dispatcher_lock():
+                    coverage.heartbeat(coverage.board_lock(_kb.DEFAULT_BOARD), active=active)
+                    if getattr(self, "_kanban_all_boards_handle", None):
+                        coverage.heartbeat(coverage.gateway_lock(), active=active)
+                if not active:
                     bad_ticks = 0
                 else:
+                    now = int(time.time())
+                    if now >= next_scan:
+                        next_scan = now + coverage.SCAN_INTERVAL
+                        await _to_thread_process_service(coverage.scan_stranded)
                     # Re-read the auto-decompose toggle live so disabling it
                     # takes effect on the next tick, not on restart.
                     _ad_enabled, _ad_per_tick = _resolve_auto_decompose_settings(_load_config)

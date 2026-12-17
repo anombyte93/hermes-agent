@@ -10,6 +10,11 @@ from hermes_cli.kanban_swarm import (
 )
 
 
+@pytest.fixture(autouse=True)
+def covered(monkeypatch):
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
+
+
 def test_create_swarm_builds_parallel_workers_verifier_and_synthesizer(tmp_path):
     conn = kbc.connect(tmp_path / "kanban.db")
     try:
