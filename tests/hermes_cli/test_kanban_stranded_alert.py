@@ -60,6 +60,72 @@ def test_command_gets_one_bounded_digest_outside_receipt_transaction(home, monke
     assert "default" in digest["message"] and "other" in digest["message"]
 
 
+def test_failed_hook_logs_exit_code_and_only_stderr_tail(monkeypatch, caplog):
+    from hermes_cli import kanban_coverage as coverage
+    tail = "x" * 479 + " HTTP 422 robotic-dump"
+    command = [sys.executable, "-c", f"import sys; print('discard' + {tail!r}, file=sys.stderr); sys.exit(7)"]
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly",
+                        lambda: {"kanban": {"stranded_alert": {"command": command}}})
+    seed("default")
+    coverage.notify_stranded()
+    assert any("exited 7" in r.message and r.message.endswith(tail[-500:]) for r in caplog.records)
+    assert "discard" not in caplog.text and tail[-501:] not in caplog.text
+    assert "will retry" in caplog.text
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_fallback_timeout_releases_scan_lock_without_reposting(monkeypatch, home, caplog, recover):
+    from hermes_cli import kanban_coverage as coverage
+    from tools import send_message_tool
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def send(args):
+        calls.append(args)
+        entered.set()
+        release.wait(10)
+        return '{"success":true}'
+
+    def scan():
+        coverage.notify_stranded()
+        done.set()
+
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly",
+                        lambda: {"kanban": {"stranded_notify": {"*": "telegram:42"}}})
+    monkeypatch.setattr(send_message_tool, "send_message_tool", send)
+    monkeypatch.setattr(coverage, "FALLBACK_TIMEOUT", 0.1, raising=False)
+    tid, = seed("other")
+    worker = threading.Thread(target=scan, daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(3) and done.wait(3)
+        assert "timed out" in caplog.text
+        with sqlite3.connect(home / "kanban" / "stranded-notices.db") as db:
+            assert not db.execute("SELECT task_id FROM sent").fetchall()
+        coverage.notify_stranded()  # still in flight
+    finally:
+        release.set()
+        worker.join(3)
+    if recover:
+        with monkeypatch.context() as context:
+            context.setattr(coverage, "has_dispatcher", lambda board: True)
+            coverage.notify_stranded()  # this incident ended before we saw the late success
+        monkeypatch.setattr(coverage, "FALLBACK_TIMEOUT", 3)
+        coverage.notify_stranded()
+        assert len(calls) == 2 and tid in calls[1]["message"]
+        return
+    # A late success should be collected, not repeated. A new card in the
+    # same batch was never posted and must not inherit that receipt.
+    new, = seed("other")
+    monkeypatch.setattr(coverage, "FALLBACK_TIMEOUT", 3)
+    coverage.notify_stranded()
+    with sqlite3.connect(home / "kanban" / "stranded-notices.db") as db:
+        assert db.execute("SELECT task_id FROM sent").fetchall() == [(tid,)]
+    assert len(calls) == 1
+    coverage.notify_stranded()
+    assert len(calls) == 2 and new in calls[1]["message"] and tid not in calls[1]["message"]
+
+
 def test_first_daemon_scan_baselines_once_then_only_reports_new_cards(monkeypatch, home):
     from hermes_cli import kanban_db_dispatch as dispatch
     from tools import send_message_tool

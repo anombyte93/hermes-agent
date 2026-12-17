@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Post one Kanban stranded digest through the loopback Discord relay.
 
-Use the capped-alert channel map's 'stranded' entry, never an individual
-board's channel. Exit 0 only after read-back, 1 on delivery failure, 2 on
-invalid stdin or configuration. Standalone, standard library only.
+Use the capped-alert channel map's '@stranded' entry, never an individual
+board's channel. Exit 0 on a messageId (read-back is advisory), 1 on delivery
+failure, 2 on invalid stdin or configuration. Standard library only.
 """
 import argparse
 from http.client import HTTPConnection, HTTPException
@@ -47,8 +47,9 @@ def content(digest):
 
 
 def request(relay, path, body=None):
-    # No proxies or redirects. Both requests must fit the hook's 30s budget.
-    conn = HTTPConnection(relay.hostname, relay.port, timeout=10)
+    # Allow for a queued 429 reset plus the relay's 60s REST timeout.
+    # Read-back is advisory and must fit inside the remaining hook budget.
+    conn = HTTPConnection(relay.hostname, relay.port, timeout=120 if body is not None else 5)
     try:
         if body is None:
             conn.request("GET", path)
@@ -76,28 +77,36 @@ def main():
         if relay.scheme != "http" or relay.hostname not in ("127.0.0.1", "::1", "localhost"):
             parser.error("relay must be loopback HTTP")
         channels = json.loads(args.channels.read_text(encoding="utf-8"))
-        channel = str(channels.get("stranded", "")).strip() if isinstance(channels, dict) else ""
+        # '@' cannot occur in a board slug. Never fall back to a board's route.
+        channel = str(channels.get("@stranded", "")).strip() if isinstance(channels, dict) else ""
         if not re.fullmatch(r"[0-9]+", channel):
-            parser.error(f"missing or invalid 'stranded' channel in {args.channels}")
+            parser.error(f"missing or invalid '@stranded' channel in {args.channels}")
     except (OSError, ValueError) as exc:
         parser.error(f"invalid relay or channel map: {exc}")
 
     path = f"{relay.path.rstrip('/')}/discord/channels/{channel}/messages"
-    operation = "post"
     try:
         posted = request(relay, path, {"content": text, "sourceSession": "kanban-stranded-alert"})
         if not isinstance(posted, dict) or not posted.get("messageId"):
             raise ValueError("relay did not return a messageId")
-        operation = "read back"
-        recent = request(relay, path + "?limit=10")
-        if not isinstance(recent, list) or not any(
-            isinstance(m, dict) and str(m.get("id")) == str(posted["messageId"]) for m in recent
-        ):
-            raise ValueError("posted message not found in recent messages")
     except (HTTPException, OSError, ValueError) as exc:
-        print(f"stranded-alert: could not {operation} digest: {exc}", file=sys.stderr)
+        print(f"stranded-alert: could not post digest: {exc}", file=sys.stderr)
         return 1
-    print(f"stranded-alert: posted and read back message {posted['messageId']}")
+
+    # Once the relay acknowledges the POST, a nonzero exit would repost the
+    # same digest next scan. A failed verification is not a failed delivery.
+    message_id = str(posted["messageId"])
+    try:
+        messages = request(relay, f"{path}?around={message_id}&limit=1")
+        if not isinstance(messages, list) or not any(
+            isinstance(m, dict) and str(m.get("id")) == message_id for m in messages
+        ):
+            raise ValueError("posted message not found")
+    except (HTTPException, OSError, ValueError) as exc:
+        print(f"stranded-alert: warning: posted message {message_id} but read-back failed: {exc}",
+              file=sys.stderr)
+    else:
+        print(f"stranded-alert: posted and read back message {message_id}")
     return 0
 
 

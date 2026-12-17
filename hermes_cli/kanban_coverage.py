@@ -7,6 +7,7 @@ A leftover file, a PID, or a stuck process holding a lock proves nothing.
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import Future, wait
 import json
 import logging
 import os
@@ -21,6 +22,11 @@ log = logging.getLogger(__name__)
 STRANDED_SECONDS = 600
 SCAN_INTERVAL = 900
 HEARTBEAT_TTL = 300
+HOOK_TIMEOUT = 135  # Allow 120s for a rate-limited relay POST, 5s for GET, plus startup.
+FALLBACK_TIMEOUT = 30
+# Accessed under the per-home notice lock. A timed-out synchronous send can
+# still succeed; collect it on the next scan rather than starting a second one.
+_fallback_sends: dict[Path, tuple[Future, set[tuple[str, str]]]] = {}
 
 
 def board_lock(board: str) -> Path:
@@ -192,8 +198,15 @@ def _deliver(rows: list[dict]) -> list[dict]:
             log.warning("Invalid kanban.stranded_alert.command")
             return []
         result = subprocess.run(command, input=json.dumps(_digest(rows)), text=True,
-                                capture_output=True, timeout=30, check=False)
-        return rows if result.returncode == 0 else []
+                                capture_output=True, timeout=HOOK_TIMEOUT, check=False)
+        stderr = (result.stderr or "").strip()[-500:]
+        if result.returncode:
+            log.warning("kanban stranded_alert: command %r exited %s: %s",
+                        command[0], result.returncode, stderr)
+            return []
+        if stderr:
+            log.warning("kanban stranded_alert: command %r: %s", command[0], stderr)
+        return rows
 
     # Never combine different owners' boards. Defer other targets to later
     # scans rather than leaking IDs or sending a burst of individual notices.
@@ -203,10 +216,40 @@ def _deliver(rows: list[dict]) -> list[dict]:
     if not target:
         log.warning("No unambiguous owner; configure kanban.stranded_alert.command or stranded_notify")
         return []
-    from tools.send_message_tool import send_message_tool
     batch = [row for row in rows if targets[row["board"]] == target]
-    response = json.loads(send_message_tool({"target": target, "message": _digest(batch)["message"]}))
-    return batch if response.get("success") and not response.get("skipped") else []
+    return _send_fallback(target, batch)
+
+
+def _send_fallback(target: str, batch: list[dict]) -> list[dict]:
+    """Bound the scan's wait without piling up senders if an adapter hangs."""
+    import threading
+    from tools.send_message_tool import send_message_tool
+
+    home = kb.kanban_home()
+    previous = _fallback_sends.pop(home, None)
+    if previous:
+        future, covered = previous
+    else:
+        future = Future()
+        covered = {(r["board"], r["task_id"]) for r in batch}
+        args = {"target": target, "message": _digest(batch)["message"]}
+
+        def send():
+            try:
+                future.set_result(send_message_tool(args))
+            except Exception as exc:
+                future.set_exception(exc)
+
+        threading.Thread(target=send, name="kanban-stranded-send", daemon=True).start()
+    if not wait([future], timeout=FALLBACK_TIMEOUT).done:
+        _fallback_sends[home] = future, covered
+        log.warning("kanban stranded_notify: send_message_tool timed out")
+        return []
+    response = json.loads(future.result())
+    if not response.get("success") or response.get("skipped"):
+        return []
+    # Never receipt cards added while the earlier call was in flight.
+    return [r for r in batch if (r["board"], r["task_id"]) in covered]
 
 
 def _receipts():
@@ -246,6 +289,13 @@ def notify_stranded() -> None:
             # A receipt covers one continuous incident. A pin, missing store or
             # read error is not evidence of recovery on an unobserved board.
             current = {(r["board"], r["task_id"]) for r in rows}
+            # A late fallback acknowledgement also belongs to one incident.
+            home = kb.kanban_home()
+            if flight := _fallback_sends.get(home):
+                _, covered = flight
+                covered.difference_update(key for key in covered - current if key[0] in observed)
+                if not covered:
+                    _fallback_sends.pop(home)
             recovered = [key for key in seen - current if key[0] in observed]
             if recovered:
                 with conn:

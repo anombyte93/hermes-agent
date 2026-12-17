@@ -188,7 +188,7 @@ def kanban_command(args: argparse.Namespace) -> int:
     elif action == "create":
         board, expired, changed_session = kb.current_board_selection()
         if changed_session:
-            print(f"kanban: switch to board {expired!r} expired. A board switch is per terminal session; "
+            print("kanban: a board switch is per terminal session; "
                   f"this session uses default. Pass --board {expired} to select it explicitly.", file=sys.stderr)
         elif expired:
             print(f"kanban: switch to board {expired!r} expired; using default.", file=sys.stderr)

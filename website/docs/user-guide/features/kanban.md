@@ -490,8 +490,8 @@ last tick before accepting ready/todo workers. A paused dispatcher or one
 with no tick for five minutes does not count. External sessions, triage and
 initially blocked cards need no dispatcher. Use `hermes kanban --board
 <live-board> create ...` or deliberately park a worker with `--allow-undispatched`.
-With no `--board`, CLI create reports a non-default destination or an expired
-switch on stderr, including under `--json`.
+With no `--board`, CLI create reports a non-default destination, a switch made
+in another terminal session or an expired switch on stderr, even under `--json`.
 
 `hermes kanban diagnostics` flags ready/todo workers older than ten minutes
 without a dispatcher, including deliberately parked workers. `diagnostics
@@ -512,17 +512,19 @@ kanban:
 Like `capped_alert`, this passes JSON on stdin without a shell. Forward
 `message` (at most 1,800 characters); `total` counts all affected cards and
 `alerts` samples up to 100 with board, task ID, status and creation time.
-No titles or bodies are included. Exit zero within 30 seconds to acknowledge
+No titles or bodies are included. Exit zero within 135 seconds to acknowledge
 the digest. Failures retry next scan. Receipts live in `kanban/stranded-notices.db`,
 never on the cards. A successful scan that sees a card recover clears its
 receipt so a later incident can alert again. An unreadable or out-of-scope
 board is not evidence of recovery.
 
 For the loopback Discord relay, install `scripts/stranded_alert_discord.py`
-and set `command` to its absolute path. It uses the `stranded` entry in
-`~/.config/atlas-kanban/alert-channels.json` (or `--channels PATH`) for the
-whole digest, not per-board destinations. Exit zero requires a successful
-post and read-back. The capped-wait hook uses a different payload.
+and set `command` to its absolute path. Set `@stranded` in
+`~/.config/atlas-kanban/alert-channels.json` (or `--channels PATH`) to a private
+operator channel approved for all boards. The bare `stranded` key belongs to
+that board's capped-wait alerts, never to the digest. A relay `messageId`
+acknowledges the post. Failed read-back logs a warning without triggering a
+repeat post. An interrupted POST with no reply is still ambiguous.
 
 A worker blocked by a missing or disabled skill appears immediately in
 `hermes kanban diagnostics` as `missing_skill`, with the skill and profile.
@@ -531,7 +533,9 @@ Enable the skill on that profile or reassign the card before unblocking it.
 Without a command, `kanban.stranded_notify` maps boards to `hermes send`
 targets, for example `{research: 'telegram:1234'}`. `'*'` sets a shared owner.
 Unmapped boards require exactly one enabled home channel. Different targets
-are never combined; remaining owners wait for subsequent scans.
+are never combined; remaining owners wait for subsequent scans. A scan waits
+up to 30 seconds for `send_message_tool`. If it times out, the same process
+checks that send on later scans rather than starting another in parallel.
 
 Slugs are validated: lowercase alphanumerics + hyphens + underscores, 1-64
 chars, must start with alphanumeric. Uppercase input is auto-downcased.

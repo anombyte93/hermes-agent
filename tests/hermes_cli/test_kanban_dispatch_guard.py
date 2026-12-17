@@ -104,7 +104,9 @@ def test_expiry_routes_only_implicit_creates_to_default(expire, monkeypatch, cap
         assert command("create", "expired", "--json") == 0
         out, err = capsys.readouterr()
         assert json.loads(out)["id"] in ids("default")
-        assert "default" in err and "expired" in err and "other" in err
+        assert "default" in err and "other" in err
+        assert ("expired" in err) == (expire == "age")
+        assert ("board switch is per terminal session" in err) == (expire == "session")
         assert command("--board", "other", "create", "explicit", "--json") == 0
         assert json.loads(capsys.readouterr().out)["id"] in ids("other")
 
