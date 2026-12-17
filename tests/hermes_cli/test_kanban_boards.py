@@ -295,6 +295,9 @@ class TestWorkerSpawnEnv:
 
 def _cli(args: list[str], env_extra: dict | None = None) -> subprocess.CompletedProcess:
     """Run ``hermes kanban …`` with PYTHONPATH pinned to the worktree."""
+    # No daemon in these routing tests. Exercise the explicit parking path.
+    if args[0] == "create" or (args[0] == "--board" and args[2] == "create"):
+        args = [*args, "--allow-undispatched"]
     env = dict(os.environ)
     env["PYTHONPATH"] = str(_WORKTREE)
     if env_extra:
@@ -379,11 +382,12 @@ class TestImplicitBoardWarning:
         assert r.returncode == 0, r.stderr
         assert "kanban/current" not in r.stderr
 
-    def test_env_pin_is_silent(self, tmp_path):
+    def test_env_pin_names_board_not_current_file(self, tmp_path):
         env = self._switched_home(tmp_path)
         env["HERMES_KANBAN_BOARD"] = "other"
         r = _cli(["create", "Pinned", "--assignee", "dev", "--json"], env_extra=env)
         assert r.returncode == 0, r.stderr
+        assert "board 'other'" in r.stderr
         assert "kanban/current" not in r.stderr
 
     def test_default_board_is_silent(self, tmp_path):

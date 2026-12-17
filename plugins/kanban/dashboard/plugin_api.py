@@ -406,23 +406,11 @@ class CreateTaskBody(BaseModel):
 def create_task(payload: CreateTaskBody, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn), _value_error_400():
         # CreateTaskBody field names match create_task's keyword parameters.
-        task_id = kanban_db.create_task(conn, created_by="dashboard", board=board, **payload.model_dump())
+        task_id = kanban_db.create_task(
+            conn, created_by="dashboard", board=board, allow_undispatched=False, **payload.model_dump(),
+        )
         task = kanban_db.get_task(conn, task_id)
-        body: dict[str, Any] = {"task": _task_dict(task) if task else None}
-        # Dispatcher-presence warning so the UI can banner a ready+assigned task that would
-        # otherwise sit idle (no gateway / dispatch_in_gateway=false); triage/todo are expected
-        # to wait, unassigned tasks can't dispatch anyway. Probe the request's active home: the
-        # dashboard backend may run under a different HERMES_HOME than the board's profile.
-        if task and task.status == "ready" and task.assignee:
-            try:
-                from hermes_cli.kanban import _check_dispatcher_presence
-                from hermes_constants import get_hermes_home
-                running, message = _check_dispatcher_presence(hermes_home=get_hermes_home())
-                if not running and message:
-                    body["warning"] = message
-            except Exception:
-                pass  # probe failure must never block the create itself
-        return body
+        return {"task": _task_dict(task) if task else None}
 
 
 # --- Attachments — upload / list / download / delete ------------------------

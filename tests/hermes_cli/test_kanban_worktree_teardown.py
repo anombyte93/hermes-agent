@@ -381,6 +381,7 @@ def test_never_bound_external_workspace_survives_kind_routes(kanban_home, repo, 
 
 @pytest.mark.parametrize("route", ["kernel", "tool", "dashboard"])
 def test_tilde_creation_routes_preserve_bound_worktree(kanban_home, repo, monkeypatch, route):
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     import json
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

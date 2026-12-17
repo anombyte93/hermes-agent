@@ -38,12 +38,23 @@ def _run_hermes(home: Path, *args: str, marker: bool = False) -> subprocess.Comp
     )
 
 
+def test_unserved_create_returns_nonzero_before_insert(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    refused = _run_hermes(home, "kanban", "create", "not parked", "--json")
+    assert refused.returncode != 0
+    assert not refused.stdout
+    assert all(s in refused.stderr for s in ("default", "dispatcher", "--board", "--allow-undispatched"))
+    listing = _run_hermes(home, "kanban", "list", "--json")
+    assert listing.returncode == 0 and json.loads(listing.stdout) == []
+
+
 def test_delegated_child_kanban_cli_refusal_returns_nonzero_exit_status(tmp_path):
     """A printed Kanban mutation refusal must not look like CLI success."""
     home = tmp_path / "hermes"
     home.mkdir()
 
-    created = _run_hermes(home, "kanban", "create", "exit status probe", "--json")
+    created = _run_hermes(home, "kanban", "create", "--allow-undispatched", "exit status probe", "--json")
     assert created.returncode == 0, created.stderr
     task_id = json.loads(created.stdout)["id"]
 

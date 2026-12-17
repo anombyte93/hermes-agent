@@ -85,6 +85,7 @@ def synthetic_spawn_env(monkeypatch, tmp_path):
         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
         "HOME": str(tmp_path),
         "HERMES_HOME": str(root),
+        "HERMES_BIN": str(bin_dir / "hermes"),
         "FAKE_HERMES_RECEIPT": str(receipt),
     })
     monkeypatch.setattr(
@@ -127,7 +128,7 @@ def test_default_spawn_wraps_worker_argv_with_setpriv(monkeypatch, tmp_path):
     assert cmd[:3] == [cmd[0], "--no-new-privs", "--"], cmd
     # The worker argv survives unchanged after the wrap separator.
     inner = cmd[3:]
-    assert inner[0].endswith("/hermes") or inner[0] == "hermes", inner
+    assert inner[:2] == kbd._resolve_hermes_argv(), inner
     assert "-p" in inner and "coder" in inner
 
 

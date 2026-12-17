@@ -444,7 +444,7 @@ def test_old_database_gains_the_column_and_reads_as_unset(kanban_home):
 
 
 def test_cli_flag_round_trips_and_shows(kanban_home):
-    tid = json.loads(kc.run_slash("create 'big card' --assignee coder --max-turns 120 --json"))["id"]
+    tid = json.loads(kc.run_slash("create --allow-undispatched 'big card' --assignee coder --max-turns 120 --json"))["id"]
     with kbc.connect_closing() as conn:
         assert kb.get_task(conn, tid).max_turns == 120
     assert json.loads(kc.run_slash(f"show {tid} --json"))["task"]["max_turns"] == 120
@@ -468,7 +468,7 @@ def test_cli_refuses_a_budget_above_the_limit(kanban_home):
 
 
 def test_cli_accepts_the_limit_itself(kanban_home):
-    tid = json.loads(kc.run_slash("create 'big card' --assignee coder --max-turns=300 --json"))["id"]
+    tid = json.loads(kc.run_slash("create --allow-undispatched 'big card' --assignee coder --max-turns=300 --json"))["id"]
     with kbc.connect_closing() as conn:
         assert kb.get_task(conn, tid).max_turns == 300
 

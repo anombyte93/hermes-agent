@@ -68,7 +68,7 @@ def test_external_pr_contract_creation_refuses_without_rows(store, capsys, route
     else:
         parser = argparse.ArgumentParser()
         cli.build_parser(parser.add_subparsers(dest="command"))
-        args = parser.parse_args(["kanban", "create", "rejected", "--execution-kind", "external_session",
+        args = parser.parse_args(["kanban", "create", "--allow-undispatched", "rejected", "--execution-kind", "external_session",
                                   "--completion-contract", contract, "--json"])
         assert cli.kanban_command(args) != 0
         output = capsys.readouterr()

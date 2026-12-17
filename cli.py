@@ -3085,7 +3085,9 @@ class HermesCLI(CLIProcessNotificationsMixin, CLIAgentSetupMixin, CLICommandsMix
         skills_prompt, loaded_skills, missing_skills = result
         if missing_skills:
             missing_display = ", ".join(missing_skills)
-            # A typo'd name must not crash a kanban worker; only a fully-missing set fails loudly.
+            from hermes_cli.kanban_db_dispatch import block_missing_worker_skills
+            if block_missing_worker_skills(missing_skills):
+                raise ValueError(f"Unknown skill(s): {missing_display}")
             if loaded_skills:
                 logger.warning(
                     "Unknown skill(s) requested, skipping: %s. "

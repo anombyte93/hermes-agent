@@ -138,6 +138,7 @@ def test_excluded_tool_is_refused_when_called_anyway(worker):
 
 
 def test_exclusion_does_not_bind_an_orchestrator_chat_of_the_same_profile(worker, monkeypatch):
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     _write_kanban_config(worker["home"], "  worker_tools_exclude: [kanban_create]\n")
     monkeypatch.delenv("HERMES_KANBAN_TASK")
     from tools import kanban_tools as kt

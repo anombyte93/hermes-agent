@@ -436,7 +436,7 @@ def parse(argv):
 
 
 def test_cli_create_claim_status_show_complete(store, capsys):
-    args = parse(["create", "external CLI", "--execution-kind", "external_session", "--json"])
+    args = parse(["create", "--allow-undispatched", "external CLI", "--execution-kind", "external_session", "--json"])
     assert cli.kanban_command(args) == 0
     tid = json.loads(capsys.readouterr().out)["id"]
     args = parse(["external", "claim", "--expected-board", "default", "--task", tid, "--incarnation", json.dumps(INCARNATION),
@@ -656,7 +656,7 @@ def test_pid_column_and_migration_preserve_literal_string(store):
 def test_external_triage_refused_at_creation_and_decomposition(store, capsys):
     with pytest.raises(ValueError, match="triage"):
         create(store, triage=True)
-    assert cli.kanban_command(parse(["create", "external triage", "--triage",
+    assert cli.kanban_command(parse(["create", "--allow-undispatched", "external triage", "--triage",
         "--execution-kind", "external_session", "--json"])) != 0
     capsys.readouterr()
     assert not kb.list_tasks(store)

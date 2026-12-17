@@ -86,8 +86,8 @@ def test_config_default_is_an_empty_mapping():
 
 def test_cli_create_applies_default_and_explicit_wins(configured):
     from hermes_cli import kanban as kc
-    kc.run_slash("create 'cli default' --assignee evo")
-    kc.run_slash("create 'cli explicit' --assignee evo --max-runtime 120")
+    kc.run_slash("create --allow-undispatched 'cli default' --assignee evo")
+    kc.run_slash("create --allow-undispatched 'cli explicit' --assignee evo --max-runtime 120")
     with kbc.connect() as conn:
         by_title = {t.title: t for t in kb.list_tasks(conn)}
     assert by_title["cli default"].max_runtime_seconds == 1800
@@ -108,7 +108,8 @@ def test_decomposed_children_take_their_assignee_default(configured):
     assert _runtime(ids[1]) is None
 
 
-def test_swarm_workers_take_their_assignee_default(configured):
+def test_swarm_workers_take_their_assignee_default(configured, monkeypatch):
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     from hermes_cli.kanban_swarm import SwarmWorkerSpec, create_swarm
     with kbc.connect() as conn:
         created = create_swarm(
@@ -121,6 +122,7 @@ def test_swarm_workers_take_their_assignee_default(configured):
 
 
 def test_agent_kanban_create_tool_applies_default(configured, monkeypatch):
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
     monkeypatch.setenv("HERMES_PROFILE", "test-worker")
     monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
     with kbc.connect() as conn:

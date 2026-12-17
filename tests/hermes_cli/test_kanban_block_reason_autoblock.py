@@ -353,10 +353,11 @@ def test_task_object_exposes_block_reason(kanban_home: Path) -> None:
         assert task is not None and task.block_reason == "needs a human decision"
 
 
-def test_swarm_root_create_with_reason_still_activates(kanban_home: Path) -> None:
+def test_swarm_root_create_with_reason_still_activates(kanban_home: Path, monkeypatch) -> None:
     """Swarm graph creation parks its root in blocked inside one txn; it must
     stamp a construction reason and still activate cleanly."""
     from hermes_cli import kanban_swarm as ks
+    monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: True)
 
     with kbc.connect_closing() as conn:
         created = ks.create_swarm(

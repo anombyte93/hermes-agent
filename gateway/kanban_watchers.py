@@ -47,6 +47,8 @@ class GatewayKanbanWatchersMixin:
         """Clear notifier-visible ownership before releasing the OS lock."""
         handle = getattr(self, "_kanban_dispatcher_lock_handle", None)
         self._kanban_dispatcher_lock_handle = None
+        _release_singleton_lock(getattr(self, "_kanban_all_boards_handle", None))
+        self._kanban_all_boards_handle = None
         _release_singleton_lock(handle)
 
     async def _sleep_between_ticks(self, interval: float) -> None:
@@ -224,6 +226,10 @@ class GatewayKanbanWatchersMixin:
             return None
         if _lock_state == "held":
             self._kanban_dispatcher_lock_handle = _lock_handle  # hold for process lifetime
+            # Unlike the standalone default service using this same singleton,
+            # this loop serves every active board. Advertise that distinction.
+            from hermes_cli.kanban_coverage import gateway_lock
+            self._kanban_all_boards_handle, _ = _acquire_singleton_lock(gateway_lock())
             logger.info("kanban dispatcher: holding singleton dispatcher lock (%s)", _lock_path)
         else:
             logger.warning("kanban dispatcher: advisory lock unavailable at %s; proceeding "
@@ -254,6 +260,8 @@ class GatewayKanbanWatchersMixin:
         # broken PATH, missing venv, or credential loss.
         bad_ticks = 0
         last_warn_at = 0
+        next_scan = 0
+        from hermes_cli import kanban_coverage as coverage
         dispatcher = _KanbanDispatcher(_kb, settings)
 
         logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)
@@ -271,9 +279,18 @@ class GatewayKanbanWatchersMixin:
             try:
                 # Emergency stop (`hermes pause`): no auto-decompose or
                 # dispatch while paused; running workers finish naturally.
-                if not _kanban_dispatch_allowed():
+                active = _kanban_dispatch_allowed()
+                if self._owns_kanban_dispatcher_lock():
+                    coverage.heartbeat(coverage.board_lock(_kb.DEFAULT_BOARD), active=active)
+                    if getattr(self, "_kanban_all_boards_handle", None):
+                        coverage.heartbeat(coverage.gateway_lock(), active=active)
+                if not active:
                     bad_ticks = 0
                 else:
+                    now = int(time.time())
+                    if now >= next_scan:
+                        next_scan = now + coverage.SCAN_INTERVAL
+                        await _to_thread_process_service(coverage.start_stranded_scan)
                     # Re-read the auto-decompose toggle live so disabling it
                     # takes effect on the next tick, not on restart.
                     _ad_enabled, _ad_per_tick = _resolve_auto_decompose_settings(_load_config)

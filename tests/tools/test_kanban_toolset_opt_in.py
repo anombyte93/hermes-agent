@@ -82,6 +82,7 @@ def test_saved_opt_in_roundtrip_reaches_schema_and_board(surface, tmp_path, monk
         assert _names(selected()) == enabled_names
         from agent.skill_utils import _detect_kanban
         assert _detect_kanban(), "Saved opt-in still hides the Kanban playbook"
+        monkeypatch.setattr("hermes_cli.kanban_coverage.has_dispatcher", lambda board: board == "default")
         result = json.loads(registry.dispatch("kanban_create", {"title": "opt-in roundtrip", "assignee": "default"}))
         assert result.get("ok"), result
         from hermes_cli.kanban_db_connect import connect_closing

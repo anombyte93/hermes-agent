@@ -182,7 +182,7 @@ def _create_swarm_uncommitted(
         _require_text(spec.title, f"workers[{i}].title")
 
     common = dict(
-        created_by=created_by, tenant=tenant,
+        created_by=created_by, tenant=tenant, allow_undispatched=False,
         workspace_kind=workspace_kind, workspace_path=workspace_path,
     )
     root = kb.create_task(

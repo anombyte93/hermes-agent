@@ -478,8 +478,64 @@ Board resolution order (highest precedence first):
 2. `HERMES_KANBAN_BOARD` env var (set by the dispatcher when spawning a
    worker, so workers can't see other boards).
 3. `~/.hermes/kanban/current` — the slug persisted by `hermes kanban
-   boards switch`.
+   boards switch`. A switch lasts at most 24 hours and only in the setting
+   session (Hermes session ID, otherwise OS session). All implicit reads and
+   writes fall back to `default` on expiry or missing session information.
+   Explicit board and DB pins do not expire.
 4. `default`.
+
+`boards switch` warns if the board has no running dispatcher. The CLI, agent
+create tool, dashboard and swarm check the destination's dispatcher lock and
+last tick before accepting ready/todo workers. A paused dispatcher or one
+with no tick for five minutes does not count. External sessions, triage and
+initially blocked cards need no dispatcher. Use `hermes kanban --board
+<live-board> create ...` or deliberately park a worker with `--allow-undispatched`.
+With no `--board`, CLI create reports a non-default destination, a switch made
+in another terminal session or an expired switch on stderr, even under `--json`.
+
+`hermes kanban diagnostics` flags ready/todo workers older than ten minutes
+without a dispatcher, including deliberately parked workers. `diagnostics
+--stranded [--json]` lists those IDs read-only across active boards. Board and
+worker DB pins restrict the report.
+
+The default standalone service and embedded gateway scan every 15 minutes.
+On first startup they record existing stranded cards without sending anything.
+Later scans skip deliberate parking and send at most one digest. For a daemon
+without messaging platforms, configure a trusted local command on its profile:
+
+```yaml
+kanban:
+  stranded_alert:
+    command: ["/absolute/path/to/your-alert-hook"]
+```
+
+Like `capped_alert`, this passes JSON on stdin without a shell. Forward
+`message` (at most 1,800 characters); `total` counts all affected cards and
+`alerts` samples up to 100 with board, task ID, status and creation time.
+No titles or bodies are included. Exit zero within 135 seconds to acknowledge
+the digest. Failures retry next scan. Receipts live in `kanban/stranded-notices.db`,
+never on the cards. A successful scan that sees a card recover clears its
+receipt so a later incident can alert again. An unreadable or out-of-scope
+board is not evidence of recovery.
+
+For the loopback Discord relay, install `scripts/stranded_alert_discord.py`
+and set `command` to its absolute path. Set `@stranded` in
+`~/.config/atlas-kanban/alert-channels.json` (or `--channels PATH`) to a private
+operator channel approved for all boards. The bare `stranded` key belongs to
+that board's capped-wait alerts, never to the digest. A relay `messageId`
+acknowledges the post. Failed read-back logs a warning without triggering a
+repeat post. An interrupted POST with no reply is still ambiguous.
+
+A worker blocked by a missing or disabled skill appears immediately in
+`hermes kanban diagnostics` as `missing_skill`, with the skill and profile.
+Enable the skill on that profile or reassign the card before unblocking it.
+
+Without a command, `kanban.stranded_notify` maps boards to `hermes send`
+targets, for example `{research: 'telegram:1234'}`. `'*'` sets a shared owner.
+Unmapped boards require exactly one enabled home channel. Different targets
+are never combined; remaining owners wait for subsequent scans. A scan waits
+up to 30 seconds for `send_message_tool`. If it times out, the same process
+checks that send on later scans rather than starting another in parallel.
 
 Slugs are validated: lowercase alphanumerics + hyphens + underscores, 1-64
 chars, must start with alphanumeric. Uppercase input is auto-downcased.
@@ -938,6 +994,12 @@ hermes kanban create "audit auth flow" \
 The dispatcher emits one `--skills <name>` flag per skill listed, so the worker spawns with all of them loaded on top of the auto-injected kanban guidance. The skill names must match skills that are actually installed on the assignee's profile (run `hermes skills list` to see what's available); there's no runtime install.
 
 ### Per-task model override
+
+Same-card review runs use the reviewer's profile, not the build's model or
+provider override. The build pins remain available for requested changes.
+If a worker cannot load a required skill (including `sdlc-review`), it blocks
+the current run with the profile and missing skill names. Enable the skill
+or choose a suitable assignee before unblocking.
 
 Pin a task's worker to a specific model (and optionally provider), independent of the assignee profile's default:
 

@@ -185,8 +185,25 @@ def kanban_command(args: argparse.Namespace) -> int:
             return _err(f"kanban: board {normed!r} does not exist. "
                         f"Create it with `hermes kanban boards create {normed}`.")
         board_scope = kb.scoped_current_board(normed)
+    elif action == "create":
+        board, expired, changed_session = kb.current_board_selection()
+        if changed_session:
+            print("kanban: a board switch is per terminal session; "
+                  f"this session uses default. Pass --board {expired} to select it explicitly.", file=sys.stderr)
+        elif expired:
+            print(f"kanban: switch to board {expired!r} expired; using default.", file=sys.stderr)
+        board_scope = kb.scoped_current_board(board)
 
     with board_scope:
+        if action in ("diag", "diagnostics") and getattr(args, "stranded", False):
+            from hermes_cli.kanban_coverage import stranded_cards
+            rows = stranded_cards(kb.get_current_board() if board_override else None)
+            if args.json:
+                _print_json(rows)
+            else:
+                for row in rows:
+                    print(f"{row['board']}  {row['task_id']}  {row['status']}  no running dispatcher")
+            return 0
         # `repair` dispatches BEFORE auto-init: on a corrupt DB init_db() itself raises
         # KanbanDbCorruptError, which would turn every repair into "could not initialize database".
         if action == "repair":
@@ -392,40 +409,17 @@ def _cmd_assignees(args: argparse.Namespace) -> int:
     return 0
 
 
-def _implicit_board_warning(args: argparse.Namespace) -> Optional[str]:
-    """Warn text when this call's board came only from ``<root>/kanban/current``.
-
-    That file is global: any session's ``boards switch`` (or a dashboard
-    switch) rewrites it for every later caller with no ``--board`` and no
-    ``HERMES_KANBAN_BOARD`` pin, so a card can silently land on a board no
-    dispatcher serves. Returns None when the board was named explicitly,
-    pinned by env (board or DB path), or resolved to ``default``.
-    """
-    if getattr(args, "board", None):
-        return None
-    if os.environ.get("HERMES_KANBAN_DB", "").strip():
-        return None
-    env_board = os.environ.get("HERMES_KANBAN_BOARD", "").strip()
-    if env_board:
-        try:
-            normed = kb._normalize_board_slug(env_board)
-        except ValueError:
-            normed = None
-        if normed and kb.board_exists(normed):
-            return None
-    board = kb.get_current_board()
-    if board == kb.DEFAULT_BOARD:
-        return None
-    return (
-        f"kanban: no --board given; this card went to board {board!r} because "
-        f"{kb.current_board_path()} (kanban/current, shared by every session) "
-        f"names it. Pass --board {board} to confirm, or --board default if "
-        f"that is not what you meant."
-    )
+def _warn_implicit_board(args: argparse.Namespace, conn) -> None:
+    board = kb.board_slug_for_conn(conn)
+    if not getattr(args, "board", None) and board != kb.DEFAULT_BOARD:
+        source = "environment" if (os.environ.get("HERMES_KANBAN_BOARD", "").strip()
+                                   or os.environ.get("HERMES_KANBAN_DB", "").strip()) else "kanban/current"
+        print(f"kanban: no --board given; using board {board!r} ({source}).", file=sys.stderr)
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
     from agent.delegation_context import is_dispatcher_owned_worker_context
+    from hermes_cli.kanban_coverage import NoDispatcherError
 
     try:
         ws_kind, ws_path = _parse_workspace_flag(args.workspace)
@@ -452,9 +446,11 @@ def _cmd_create(args: argparse.Namespace) -> int:
         getattr(args, "block_reason", None) or "").strip():
         return _err("kanban create: --block-reason is required when --initial-status=blocked", 2)
     with kbc.connect_closing() as conn:
+        _warn_implicit_board(args, conn)
         try:
             task_id = kb.create_task(
                 conn, title=args.title, body=args.body, assignee=args.assignee,
+                allow_undispatched=bool(getattr(args, "allow_undispatched", False)),
                 execution_kind=getattr(args, "execution_kind", "worker"),
                 created_by=args.created_by or _profile_author(),
                 workspace_kind=ws_kind, workspace_path=ws_path, branch_name=branch_name,
@@ -474,23 +470,17 @@ def _cmd_create(args: argparse.Namespace) -> int:
                 creator_task_id=(os.environ.get("HERMES_KANBAN_TASK")
                                  if is_dispatcher_owned_worker_context() else None),
             )
+        except NoDispatcherError as exc:
+            return _err(f"kanban: board {exc.board!r} has no running dispatcher. "
+                        "Use `hermes kanban --board <live board> create ...` or pass "
+                        "`--allow-undispatched` to deliberately park this card.", 2)
         except ValueError as exc:
             return _err(f"kanban: {exc}", 2)
         task = kb.get_task(conn, task_id)
-    implicit = _implicit_board_warning(args)
-    if implicit:
-        # stderr in both modes: --json stdout must stay machine-parseable.
-        print(f"⚠  {implicit}", file=sys.stderr)
     if getattr(args, "json", False):
         _print_json(_task_to_dict(task))
     else:
         print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})")
-        # Warn only for ready+assigned tasks that would sit without a dispatcher (triage/todo idle
-        # by design, unassigned can't dispatch); skipped under --json so stdout stays parseable.
-        if task.execution_kind == "worker" and task.status == "ready" and task.assignee:
-            running, message = _check_dispatcher_presence()
-            if not running and message:
-                print(f"\n⚠  {message}", file=sys.stderr)
         if task.execution_kind == "worker" and task.status in ("ready", "todo"):
             stranded = kb.unknown_assignee_message(task.assignee)
             if stranded:
@@ -834,6 +824,19 @@ def _cmd_diagnostics(args: argparse.Namespace) -> int:
                                                      graph=graph_by.get(tid), config=diag_config)
                     if dl:
                         diags_by_task[tid] = dl
+
+        from hermes_cli.kanban_coverage import STRANDED_SECONDS, stranded_on
+        board = kb.board_slug_for_conn(conn)
+        now = int(time.time())
+        for card in stranded_on(conn, board, now):
+            tid = card["task_id"]
+            if getattr(args, "task", None) and tid != args.task:
+                continue
+            diags_by_task.setdefault(tid, []).append(kd.Diagnostic(
+                kind="no_dispatcher", severity="error", title="No running dispatcher",
+                detail=f"Board {board!r} has no running dispatcher; this {card['status']} card is over 10 minutes old.",
+                first_seen_at=card["created_at"] + STRANDED_SECONDS, last_seen_at=now, data={"board": board},
+            ))
 
         sev = getattr(args, "severity", None)
         if sev:
